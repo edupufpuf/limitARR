@@ -8,6 +8,8 @@ import { useDirty } from '../DirtyGuard.jsx';
 function GlobalSettings() {
   const [percent, setPercent] = useState('');
   const [savedPercent, setSavedPercent] = useState('');
+  const [streams, setStreams] = useState('');
+  const [savedStreams, setSavedStreams] = useState('');
   const [saving, setSaving] = useState(false);
   const [monthlyQuotaMode, setMonthlyQuotaMode] = useState('per_library');
 
@@ -15,6 +17,8 @@ function GlobalSettings() {
     api.settings().then((s) => {
       setPercent(s.tv_season_watched_percent ?? '');
       setSavedPercent(s.tv_season_watched_percent ?? '');
+      setStreams(s.max_streams_default ?? '');
+      setSavedStreams(s.max_streams_default ?? '');
     });
     api.monthlyTotalQuotaSettings().then((s) => setMonthlyQuotaMode(s.mode));
   }
@@ -24,7 +28,7 @@ function GlobalSettings() {
   async function save(e) {
     e.preventDefault();
     setSaving(true);
-    await api.updateSettings({ tv_season_watched_percent: percent });
+    await api.updateSettings({ tv_season_watched_percent: percent, max_streams_default: streams });
     load();
     setSaving(false);
   }
@@ -51,7 +55,19 @@ function GlobalSettings() {
             className="input w-40"
           />
         </div>
-        {percent !== savedPercent && (
+        <div>
+          <label className="text-xs text-gray-400 mr-2 block mb-1">
+            Streams simultáneos por usuario (por defecto)
+          </label>
+          <input
+            value={streams}
+            onChange={(e) => setStreams(e.target.value)}
+            placeholder="1 — 0 = sin límite"
+            inputMode="numeric"
+            className="input w-40"
+          />
+        </div>
+        {(percent !== savedPercent || streams !== savedStreams) && (
           <button type="submit" disabled={saving} className="btn btn-primary">
             {saving ? 'Guardando…' : 'Guardar'}
           </button>
@@ -60,6 +76,11 @@ function GlobalSettings() {
       <p className="text-xs text-gray-500 mt-2">
         Una temporada libera cupo cuando este % de sus episodios está visto (al 85% cada uno, umbral
         de Tautulli). 100 exige verla entera. Aplica a todas las bibliotecas de series.
+      </p>
+      <p className="text-xs text-gray-500 mt-2">
+        Streams simultáneos: máximo de reproducciones de Plex a la vez por usuario; al pasarse se
+        corta la más nueva (los admins nunca). Vacío = 1. 0 = sin límite. Se puede cambiar por rol,
+        por grupo o por usuario (usuario &gt; grupo &gt; rol &gt; este valor).
       </p>
     </div>
   );

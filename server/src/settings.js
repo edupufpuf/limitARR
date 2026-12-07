@@ -10,6 +10,7 @@ const KEYS = [
   'plex_url',
   'plex_token',
   'tv_season_watched_percent',
+  'max_streams_default',
   'radarr_url',
   'radarr_api_key',
   'sonarr_url',
@@ -18,7 +19,7 @@ const KEYS = [
 const URL_KEYS = new Set(['seerr_url', 'seerr_public_url', 'tautulli_url', 'tautulli_public_url', 'plex_url', 'radarr_url', 'sonarr_url']);
 // Claves opcionales: enviar cadena vacía las borra (en el resto, vacío = "no cambiar",
 // para poder guardar sin reenviar API keys ya configuradas).
-const CLEARABLE_KEYS = new Set(['seerr_public_url', 'tautulli_public_url', 'tv_season_watched_percent']);
+const CLEARABLE_KEYS = new Set(['seerr_public_url', 'tautulli_public_url', 'tv_season_watched_percent', 'max_streams_default']);
 // Issue #9: % de episodios vistos para dar una temporada por vista. Solo se
 // guarda si es un entero 1-100; vacío la borra (vuelve al default del código).
 const PERCENT_KEYS = new Set(['tv_season_watched_percent']);
@@ -77,6 +78,13 @@ export function updateSettings(partial) {
       upsert.run(key, String(n));
       continue;
     }
+    if (key === 'max_streams_default') {
+      // Streams simultáneos por defecto por usuario: entero 0-50 (0 = sin límite).
+      const n = Number(value.trim());
+      if (!Number.isInteger(n) || n < 0 || n > 50) continue;
+      upsert.run(key, String(n));
+      continue;
+    }
     upsert.run(key, normalize(key, value));
   }
 }
@@ -111,6 +119,7 @@ export function getSettingsForDisplay() {
     plex_token_set: Boolean(s.plex_token),
     plex_token_masked: mask(s.plex_token),
     tv_season_watched_percent: s.tv_season_watched_percent,
+    max_streams_default: s.max_streams_default,
     radarr_url: s.radarr_url,
     radarr_api_key_set: Boolean(s.radarr_api_key),
     radarr_api_key_masked: mask(s.radarr_api_key),

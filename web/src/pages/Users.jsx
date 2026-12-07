@@ -76,6 +76,7 @@ const RULE_SETS = {
     setMembers: (id, ids) => api.setGroupMembers(id, ids),
     setOverride: (set, libraryId, body) => api.setGroupOverride(set.id, libraryId, { ...body, groupName: set.name }),
     deleteOverride: (set, libraryId) => api.deleteGroupOverride(set.id, libraryId, set.name),
+    setMaxStreams: (set, n) => api.setGroupMaxStreams(set.id, n),
     setMonthlyTotal: (set, n) => api.setMonthlyTotalGroupOverride(set.id, n, set.name),
     deleteMonthlyTotal: (set) => api.deleteMonthlyTotalGroupOverride(set.id, set.name),
     remove: (set) => api.deleteGroup(set.id),
@@ -86,6 +87,7 @@ const RULE_SETS = {
     setMembers: (id, ids) => api.setRoleMembers(id, ids),
     setOverride: (set, libraryId, body) => api.setRoleOverride(set.id, libraryId, { ...body, roleName: set.name }),
     deleteOverride: (set, libraryId) => api.deleteRoleOverride(set.id, libraryId, set.name),
+    setMaxStreams: (set, n) => api.setRoleMaxStreams(set.id, n),
     setMonthlyTotal: (set, n) => api.setMonthlyTotalRoleOverride(set.id, n, set.name),
     deleteMonthlyTotal: (set) => api.deleteMonthlyTotalRoleOverride(set.id, set.name),
     remove: (set) => api.deleteRole(set.id),
@@ -265,6 +267,28 @@ function RuleSetSheet({ kind, set, users, libraries, onChanged, onClose }) {
       ))}
       {libraries.length === 0 && <p className="py-3 text-sm text-gray-500">Sin bibliotecas activas.</p>}
 
+      <h3 className="mt-6 mb-1 text-sm font-semibold text-gray-500">Streams simultáneos por usuario</h3>
+      <p className="mb-2 text-xs text-gray-500">
+        Máximo de reproducciones de Plex a la vez de cada miembro. Vacío = el ajuste general, 0 = sin límite.
+        Un valor propio del usuario manda sobre este.
+      </p>
+      <input
+        key={`${kind}-${set.id}-${set.max_streams ?? ''}`}
+        type="number"
+        min={0}
+        max={50}
+        inputMode="numeric"
+        placeholder="—"
+        defaultValue={set.max_streams ?? ''}
+        onBlur={async (e) => {
+          const v = e.target.value === '' ? null : Number(e.target.value);
+          if (v === (set.max_streams ?? null)) return;
+          await cfg.setMaxStreams(set, v);
+          onChanged();
+        }}
+        className="input w-24 px-3 text-center tabular-nums"
+      />
+
       <div className="mt-6" />
       <MonthlyTotalOverrideControl
         value={set.monthlyTotalOverride?.limit_override ?? ''}
@@ -315,17 +339,21 @@ function UserFichaModal({ user, group, role, allGroups, allRoles, overrides, mon
     api.pendingApprovals().then(setPendingAll).catch(() => setPendingAll([]));
     api.notificationLinks().then(setLinks).catch(() => setLinks([]));
     api.salvados().then(setSalvadosAll).catch(() => setSalvadosAll([]));
-    api.sessionGuard(user.id).then((r) => setSessionGuard(r.enabled)).catch(() => {});
+    api.sessionGuard(user.id).then(setSessionGuard).catch(() => {});
   }
 
   useEffect(loadExtra, [user.id]);
 
-  async function toggleSessionGuard(enabled) {
-    setSessionGuard(enabled);
+  const [streamsInput, setStreamsInput] = useState('');
+  useEffect(() => setStreamsInput(sessionGuard?.maxStreams ?? ''), [sessionGuard?.maxStreams]);
+
+  async function saveStreams() {
+    const value = streamsInput === '' ? null : Number(streamsInput);
+    if (value === (sessionGuard?.maxStreams ?? null)) return;
     try {
-      await api.updateSessionGuard(user.id, enabled);
+      setSessionGuard(await api.updateSessionGuard(user.id, value));
     } catch {
-      setSessionGuard(!enabled);
+      setStreamsInput(sessionGuard?.maxStreams ?? '');
     }
   }
 
@@ -550,19 +578,30 @@ function UserFichaModal({ user, group, role, allGroups, allRoles, overrides, mon
                 <span className="text-gray-500">sin vincular</span>
               )}
             </FichaRow>
-            <FichaRow label="Sesión única">
+            <FichaRow label="Streams a la vez">
               {sessionGuard == null ? (
                 <span className="text-gray-500">cargando…</span>
               ) : (
-                <label className="flex items-center gap-2 cursor-pointer">
+                <div className="flex items-center gap-2">
                   <input
-                    type="checkbox"
-                    checked={sessionGuard}
-                    onChange={(e) => toggleSessionGuard(e.target.checked)}
-                    className="w-4 h-4 accent-red-500"
+                    type="number"
+                    min={0}
+                    max={50}
+                    inputMode="numeric"
+                    value={streamsInput}
+                    onChange={(e) => setStreamsInput(e.target.value)}
+                    onBlur={saveStreams}
+                    onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                    placeholder={String(sessionGuard.limit)}
+                    className="input w-20 py-1 text-center tabular-nums"
                   />
-                  <span className="text-xs text-gray-400">Cortar su sesión de Plex si tiene dos a la vez</span>
-                </label>
+                  <span className="text-xs text-gray-400">
+                    {sessionGuard.maxStreams != null
+                      ? sessionGuard.maxStreams === 0 ? 'sin límite' : 'propio de este usuario'
+                      : `hereda ${sessionGuard.limit === 0 ? 'sin límite' : sessionGuard.limit} (${{ group: 'grupo', role: 'rol', default: 'ajuste global' }[sessionGuard.source]})`}
+                    {' · vacío = hereda, 0 = sin límite'}
+                  </span>
+                </div>
               )}
             </FichaRow>
           </div>
