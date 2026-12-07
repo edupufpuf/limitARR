@@ -5,7 +5,7 @@ import { config } from './config.js';
 import { getRawSetting, setRawSetting } from './settings.js';
 import { listPendingRequests, approveRequest, declineRequest, getMediaDetails, getMovieAvailability, listRecentlyApprovedRequests, createSeasonRequest } from './services/seerr.js';
 import { getUsers, getActiveSessions, terminateSession } from './services/tautulli.js';
-import { getBalance, getMonthlyTotalQuota, reconcileVoidedRequests, refreshQuotaCache, listStaleOutstandingPairs, normalize, getRequestHold, clearRequestHold, pruneStaleQuotaCache, isSeasonWatched } from './quota.js';
+import { getBalance, getMonthlyTotalQuota, reconcileVoidedRequests, refreshQuotaCache, listStaleOutstandingPairs, normalize, getRequestHold, clearRequestHold, pruneStaleQuotaCache, isSeasonWatched, findWatchDateForUnit, repairFalseDeletedUnwatched } from './quota.js';
 import { sendMessage, getNotifyTarget, pendingButton, isNotificationEnabled, renderNotificationMessage } from './services/telegram.js';
 import { matchByEmailOrUsername } from './userMatch.js';
 import { resolveMaxStreams } from './sessionGuard.js';
@@ -461,7 +461,19 @@ export async function refreshStaleAndNotify() {
     for (const item of goneItems) {
       const kind = classifyGoneItem(item, user_id, library_id);
       if (kind === 'freed') freedItems.push(item);
-      else if (kind === 'deleted') logFreedItem(user_id, library_id, item, 'deleted_unwatched', result.limit);
+      else if (kind === 'deleted') {
+        // Bug de David (7 dic 2026): aprobación anulada ≠ no vista. Si Tautulli
+        // dice que se vio, es una vista normal; si no se puede consultar, se
+        // mantiene el comportamiento anterior.
+        let watchedAt = null;
+        try {
+          watchedAt = await findWatchDateForUnit(user_id, library_id, item);
+        } catch (err) {
+          console.error('[scheduler] watch check for voided item failed:', err.message);
+        }
+        if (watchedAt != null) freedItems.push(item);
+        else logFreedItem(user_id, library_id, item, 'deleted_unwatched', result.limit);
+      }
     }
     if (freedItems.length === 0) continue;
 
@@ -773,6 +785,15 @@ async function runDailyMaintenance() {
     if (changes > 0) console.log(`[maintenance] registro: ${changes} fila(s) antiguas purgadas`);
   } catch (err) {
     console.error('[maintenance] purge failed:', err.message);
+  }
+
+  // Bug de David (7 dic 2026): las «borradas sin ver» que sí se vieron pasan a
+  // vistas (ver repairFalseDeletedUnwatched).
+  try {
+    const repaired = await repairFalseDeletedUnwatched();
+    if (repaired > 0) console.log(`[maintenance] ${repaired} «borrada(s) sin ver» corregida(s) a vista(s)`);
+  } catch (err) {
+    console.error('[maintenance] repair deleted_unwatched failed:', err.message);
   }
 
   // Sincroniza la caché de cupo con la lista de usuarios activos de Tautulli:

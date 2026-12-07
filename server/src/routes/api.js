@@ -28,7 +28,7 @@ import {
 } from '../services/seerr.js';
 import { getSettings, getSettingsForDisplay, updateSettings } from '../settings.js';
 import {
-  resetQuota, importSeerrHistory, backfillWatchedHistory, refreshQuotaCache, dismissPendingItem, undoQuotaAction, addManualCharge, addPenalty,
+  resetQuota, importSeerrHistory, backfillWatchedHistory, repairFalseDeletedUnwatched, refreshQuotaCache, dismissPendingItem, undoQuotaAction, addManualCharge, addPenalty,
   getPendingItemDetail, quotaIdentity, getBalance, getRequestHold, setRequestHold, clearRequestHold,
   pruneStaleQuotaCache, setOverride, deleteOverride, setGroupOverride, deleteGroupOverride, setRoleOverride,
   deleteRoleOverride, getMonthlyTotalSettings, setMonthlyTotalSettings, getMonthlyTotalQuota,
@@ -1410,7 +1410,8 @@ router.post('/quota/import-seerr-history', ah(async (req, res) => {
 // Tautulli, no "ahora". Idempotente, pensado para lanzarse tras importar el
 // historial de Seerr (así hay filas 'approved' viejas contra las que buscar).
 router.post('/quota/backfill-watched-history', ah(async (req, res) => {
-  const backfilled = await backfillWatchedHistory();
+  // Incluye las «borradas sin ver» que en realidad se vieron (bug de David, 7 dic 2026).
+  const backfilled = await backfillWatchedHistory() + await repairFalseDeletedUnwatched();
   res.json({ ok: true, backfilled });
 }));
 

@@ -1108,3 +1108,44 @@ test('refreshQuotaCache: película re-pedida tras borrarse no se libera con el v
     setRawSetting('seerr_api_key', '');
   }
 });
+
+test('repairFalseDeletedUnwatched: corrige a vista una «borrada sin ver» que Tautulli da por vista', async () => {
+  const { repairFalseDeletedUnwatched } = await import('../src/quota.js');
+  const set = (k, v) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, v);
+  set('tautulli_url', 'http://tautulli.test');
+  set('tautulli_api_key', 'test-key');
+  db.prepare(`
+    INSERT INTO decisions_log (request_id, user_id, username, library_id, media_title, media_type, tmdb_id, decision, created_at)
+    VALUES (88030, 6107, 'david', 9856, 'El ser querido', 'movie', 655888, 'approved', datetime('now', '-3 days'))
+  `).run();
+  db.prepare(`
+    INSERT INTO decisions_log (request_id, user_id, username, library_id, media_title, media_type, tmdb_id, decision)
+    VALUES (88030, 6107, 'david', 9856, 'El ser querido', 'movie', 655888, 'deleted_unwatched')
+  `).run();
+  db.prepare(`
+    INSERT INTO decisions_log (request_id, user_id, username, library_id, media_title, media_type, tmdb_id, decision)
+    VALUES (88031, 6107, 'david', 9856, 'Otra sin ver', 'movie', 655889, 'deleted_unwatched')
+  `).run();
+  const watchedAtSec = Math.floor(Date.now() / 1000) - 86400;
+  const originalFetch = global.fetch;
+  global.fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.searchParams.get('cmd') === 'get_history') {
+      return new Response(JSON.stringify({ response: { result: 'success', data: { data: [
+        { full_title: 'El ser querido', percent_complete: 100, date: watchedAtSec },
+      ] } } }), { status: 200 });
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  try {
+    assert.equal(await repairFalseDeletedUnwatched(), 1);
+    const fixed = db.prepare("SELECT decision, created_at FROM decisions_log WHERE request_id = 88030 AND decision != 'approved'").get();
+    assert.equal(fixed.decision, 'watched');
+    assert.equal(fixed.created_at, new Date(watchedAtSec * 1000).toISOString().slice(0, 19).replace('T', ' '));
+    assert.equal(db.prepare('SELECT decision FROM decisions_log WHERE request_id = 88031').get().decision, 'deleted_unwatched');
+  } finally {
+    global.fetch = originalFetch;
+    db.prepare('DELETE FROM decisions_log WHERE request_id IN (88030, 88031)').run();
+    db.prepare("DELETE FROM settings WHERE key IN ('tautulli_url', 'tautulli_api_key')").run();
+  }
+});

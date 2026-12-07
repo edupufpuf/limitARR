@@ -1073,3 +1073,58 @@ test('refreshStaleAndNotify: una solicitud borrada en Seerr NO se registra como 
     db.prepare("DELETE FROM settings WHERE key IN ('tautulli_url', 'tautulli_api_key', 'seerr_url', 'seerr_api_key')").run();
   }
 });
+
+test('refreshStaleAndNotify: aprobación anulada pero vista en Tautulli se registra como vista (bug de David)', async () => {
+  upsertSetting('tautulli_url', 'http://tautulli.test');
+  upsertSetting('tautulli_api_key', 'test-key');
+  upsertSetting('seerr_url', 'http://seerr.test');
+  upsertSetting('seerr_api_key', 'test-key');
+  db.prepare(`
+    INSERT OR REPLACE INTO libraries (id, name, section_type, kind, enabled, default_limit)
+    VALUES (9756, 'Pelis', 'movie', 'standard', 1, 4)
+  `).run();
+  db.prepare(`
+    INSERT INTO decisions_log
+      (request_id, user_id, username, library_id, media_title, media_type, tmdb_id, decision, created_at, voided_at)
+    VALUES (77030, 6007, 'david', 9756, 'El ser querido', 'movie', 555888, 'approved', datetime('now', '-3 days'), datetime('now'))
+  `).run();
+  db.prepare(`
+    INSERT INTO quota_cache
+      (user_id, library_id, limit_applied, outstanding, balance, pending_items, computed_at)
+    VALUES (6007, 9756, 4, 1, 3, ?, datetime('now', '-10 minutes'))
+  `).run(JSON.stringify([{
+    title: 'El ser querido', mediaType: 'movie', tmdbId: 555888, seasonNumber: null,
+    requestId: 77030, unavailable: false, expiresAt: null,
+  }]));
+
+  const watchedAtSec = Math.floor(Date.now() / 1000) - 86400;
+  const originalFetch = global.fetch;
+  global.fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.searchParams.get('cmd') === 'get_history') {
+      return new Response(JSON.stringify({ response: { result: 'success', data: { data: [
+        { full_title: 'El ser querido', percent_complete: 97, date: watchedAtSec },
+      ] } } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ results: [] }), { status: 200 });
+  };
+
+  try {
+    await refreshStaleAndNotify();
+    assert.ok(
+      db.prepare("SELECT 1 FROM decisions_log WHERE request_id = 77030 AND decision = 'watched'").get(),
+      'vista en Tautulli: debe ir a Contenido visto'
+    );
+    assert.equal(
+      db.prepare("SELECT 1 FROM decisions_log WHERE request_id = 77030 AND decision = 'deleted_unwatched'").get(),
+      undefined,
+      'no debe aparecer como borrada sin ver'
+    );
+  } finally {
+    global.fetch = originalFetch;
+    db.prepare('DELETE FROM decisions_log WHERE request_id = 77030').run();
+    db.prepare('DELETE FROM quota_cache WHERE user_id = 6007').run();
+    db.prepare('DELETE FROM libraries WHERE id = 9756').run();
+    db.prepare("DELETE FROM settings WHERE key IN ('tautulli_url', 'tautulli_api_key', 'seerr_url', 'seerr_api_key')").run();
+  }
+});

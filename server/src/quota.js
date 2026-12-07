@@ -1920,6 +1920,95 @@ export async function backfillWatchedHistory() {
   return backfilled;
 }
 
+// Bug de David (7 dic 2026, «El ser querido»): un pendiente cuya aprobación
+// se anula (reconcileVoidedRequests: la solicitud ya no aparece en Seerr) se
+// registraba como «borrada sin ver» aunque se hubiera visto. Seerr puede
+// quitar una solicitud sin que la película se borre (limpieza o resincronizado
+// de disponibilidad), así que la anulación no prueba nada sobre el visionado:
+// manda Tautulli. Devuelve la fecha (ms) del visionado de esa unidad desde su
+// aprobación, o null si no consta como vista.
+const getApprovalForUnit = db.prepare(`
+  SELECT created_at FROM decisions_log
+  WHERE request_id = ? AND COALESCE(season_number, -1) = COALESCE(?, -1)
+    AND decision IN ('approved', 'approved_outside_limitarr')
+  ORDER BY id DESC LIMIT 1
+`);
+
+export async function findWatchDateForUnit(userId, libraryId, { requestId, mediaType, title, tmdbId, seasonNumber }) {
+  const approval = requestId != null ? getApprovalForUnit.get(requestId, seasonNumber ?? null) : null;
+  const since = approvalSinceMs(approval);
+  const identity = quotaIdentity(userId);
+  const memberIds = identity.watchMemberIds ?? identity.memberIds;
+  if (memberIds.length === 0) return null;
+
+  if (mediaType === 'tv') {
+    if (!tmdbId || seasonNumber == null) return null;
+    const history = [];
+    for (const memberId of memberIds) history.push(...(await getUserEpisodeHistory(memberId, libraryId, 5000)));
+    const rowHistory = watchesSince(history, since);
+    const details = await getMediaDetails('tv', tmdbId, seasonNumber);
+    const showRatingKey = details?.showRatingKey;
+    if (!showRatingKey) return null;
+    const episodes = await getSeasonEpisodes(showRatingKey, seasonNumber);
+    if (episodes.length === 0) return null;
+    const ctx = {
+      showTitle: String(title || details?.title || '').replace(/ - Temporada \d+$/, ''),
+      showRatingKey,
+      seasonNumber,
+    };
+    const state = seasonWatchState(buildWatchedEpisodeIndex(rowHistory), episodes, ctx, getSeasonWatchedPercent());
+    if (!state.complete) return null;
+    return seasonCompletionDate(buildWatchedEpisodeDateIndex(rowHistory), episodes, ctx) ?? Date.now();
+  }
+
+  const titleKey = normalize(title || '');
+  if (!titleKey) return null;
+  const history = [];
+  for (const memberId of memberIds) history.push(...(await getUserMovieHistory(memberId, libraryId, 2000)));
+  let found = false;
+  let date = null;
+  for (const h of watchesSince(history, since)) {
+    if (h.percent < WATCHED_THRESHOLD || normalize(h.title) !== titleKey) continue;
+    found = true;
+    if (h.date != null && (date == null || h.date < date)) date = h.date;
+  }
+  return found ? (date ?? Date.now()) : null;
+}
+
+// Corrige las «borradas sin ver» que en realidad se vieron (mismo bug): pasan
+// a 'watched' con la fecha real de Tautulli. Idempotente — una fila corregida
+// deja de ser 'deleted_unwatched' — así que se puede relanzar sin riesgo.
+const getDeletedUnwatchedRows = db.prepare(`
+  SELECT id, request_id, user_id, library_id, media_title, media_type, tmdb_id, season_number
+  FROM decisions_log
+  WHERE decision = 'deleted_unwatched' AND user_id IS NOT NULL AND library_id IS NOT NULL
+`);
+const markRowWatched = db.prepare(`UPDATE decisions_log SET decision = 'watched', created_at = ? WHERE id = ?`);
+
+export async function repairFalseDeletedUnwatched() {
+  let repaired = 0;
+  for (const row of getDeletedUnwatchedRows.all()) {
+    if (isSeerrLocalUserId(row.user_id)) continue;
+    let date;
+    try {
+      date = await findWatchDateForUnit(row.user_id, row.library_id, {
+        requestId: row.request_id > 0 ? row.request_id : null,
+        mediaType: row.media_type,
+        title: row.media_title,
+        tmdbId: row.tmdb_id,
+        seasonNumber: row.season_number,
+      });
+    } catch (err) {
+      console.error('[quota] repair deleted_unwatched failed:', err.message);
+      continue;
+    }
+    if (date == null) continue;
+    markRowWatched.run(toSqliteDateTime(new Date(date).toISOString()), row.id);
+    repaired += 1;
+  }
+  return repaired;
+}
+
 function formatMediaTitle(mediaType, title, seasonNumber = null) {
   if (mediaType !== 'tv') return title;
   if (!seasonNumber) return title;
