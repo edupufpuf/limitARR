@@ -430,6 +430,13 @@ db.exec(`
   );
 `);
 
+// Límite de streams simultáneos por usuario (paramétrico, mismo patrón que los
+// límites de cupo). NULL = hereda. Precedencia: usuario > grupo > rol > ajuste
+// global (settings.max_streams_default). 0 = sin límite.
+addColumnIfMissing('ALTER TABLE session_guard_settings ADD COLUMN max_streams INTEGER');
+addColumnIfMissing('ALTER TABLE groups ADD COLUMN max_streams INTEGER');
+addColumnIfMissing('ALTER TABLE roles ADD COLUMN max_streams INTEGER');
+
 // Roles por defecto pedidos por Edu: se siembran una sola vez si la tabla está
 // vacía (una instalación nueva, o la primera vez que esta versión arranca).
 // Nacen sin overrides — el admin los rellena por biblioteca en Overrides.

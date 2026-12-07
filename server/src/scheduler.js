@@ -8,7 +8,7 @@ import { getUsers, getActiveSessions, terminateSession } from './services/tautul
 import { getBalance, getMonthlyTotalQuota, reconcileVoidedRequests, refreshQuotaCache, listStaleOutstandingPairs, normalize, getRequestHold, clearRequestHold, pruneStaleQuotaCache, isSeasonWatched } from './quota.js';
 import { sendMessage, getNotifyTarget, pendingButton, isNotificationEnabled, renderNotificationMessage } from './services/telegram.js';
 import { matchByEmailOrUsername } from './userMatch.js';
-import { isSessionGuardEnabled } from './sessionGuard.js';
+import { resolveMaxStreams } from './sessionGuard.js';
 import { getBroadcastSettings, hasSeenBroadcast, markBroadcastSeen } from './services/broadcast.js';
 import { isGlobalPauseEnabled } from './pause.js';
 import { getLimitarrUsers } from './services/users.js';
@@ -560,12 +560,11 @@ export async function notifyStillUnavailable() {
 
 // Pedido de Edu (2 ago 2026): mismo usuario con 2+ sesiones de Plex a la vez
 // — se corta(n) la(s) más nueva(s), se deja la que ya estaba viendo desde
-// antes. Los admins (is_admin de Tautulli) nunca se cortan; el resto puede
-// desactivarlo desde su panel (isSessionGuardEnabled, activado por defecto).
+// antes. Ampliado (7 dic 2026): el máximo de streams simultáneos es un ajuste
+// por usuario > grupo > rol > global (ver resolveMaxStreams), 0 = sin límite.
+// Se cuentan reproducciones activas, una por aparato (ver más abajo). Los admins (is_admin de Tautulli) nunca se cortan.
 // Sin catch general: si Tautulli no está configurado o está caído, que no
 // tumbe el resto del ciclo de sondeo por esto.
-const DUPLICATE_SESSION_MESSAGE = 'Ya tienes otra sesión activa en este usuario — ciérrala primero.';
-
 function sessionDeviceKey(session) {
   const clean = (value) => String(value || '').trim().toLowerCase();
   const machineId = clean(session.machineId);
@@ -580,6 +579,12 @@ function sessionDeviceKey(session) {
   const ipAddress = clean(session.ipAddress);
   if (!player && !product && !platform) return null;
   return `fallback:${player}|${product}|${platform}|${ipAddress}`;
+}
+
+function duplicateSessionMessage(limit) {
+  return limit === 1
+    ? 'Ya tienes otra sesión activa en este usuario — ciérrala primero.'
+    : `Ya tienes ${limit} reproducciones activas en este usuario — cierra una primero.`;
 }
 
 export async function enforceSingleSession() {
@@ -603,34 +608,36 @@ export async function enforceSingleSession() {
 
   for (const [userId, userSessions] of byUser) {
     if (adminIds.has(userId)) continue;
-    if (!isSessionGuardEnabled(userId)) continue;
+    const { limit } = resolveMaxStreams(userId);
+    if (limit <= 0) continue;
 
+    // Una sesion pausada sigue apareciendo en get_activity, pero no carga el
+    // servidor. `state` puede faltar en versiones antiguas de Tautulli; en ese
+    // caso se cuenta (comportamiento seguro). Un stream = un aparato: Tautulli
+    // puede mantener dos registros solapados del mismo reproductor y eso no es
+    // una segunda reproducción; si no hay datos para identificar el aparato, no
+    // se cuenta (más seguro no cortar que cortar de más).
     const byDevice = new Map();
-    // Una sesion pausada sigue apareciendo en get_activity, pero no supone dos
-    // dispositivos reproduciendo a la vez. `state` puede faltar en versiones
-    // antiguas de Tautulli; en ese caso se conserva el comportamiento seguro.
-    const viewingSessions = userSessions.filter(
-      (session) => !session.state || session.state === 'playing' || session.state === 'buffering'
-    );
-    for (const session of viewingSessions) {
+    for (const session of userSessions) {
+      if (session.state && session.state !== 'playing' && session.state !== 'buffering') continue;
       const deviceKey = sessionDeviceKey(session);
       if (!deviceKey) continue;
       if (!byDevice.has(deviceKey)) byDevice.set(deviceKey, []);
       byDevice.get(deviceKey).push(session);
     }
-    if (byDevice.size < 2) continue;
+    if (byDevice.size <= limit) continue;
 
-    // Se conserva el dispositivo que empezo antes. Solo se cortan sesiones
-    // pertenecientes a otros dispositivos, nunca duplicados del mismo aparato.
+    // Se conservan los aparatos que empezaron antes; se cortan los más nuevos
+    // (todas las filas de cada aparato cortado).
     const devices = [...byDevice.values()].sort((a, b) => {
       const oldestA = Math.min(...a.map((s) => s.startedAt ?? Number.MAX_SAFE_INTEGER));
       const oldestB = Math.min(...b.map((s) => s.startedAt ?? Number.MAX_SAFE_INTEGER));
       return oldestA - oldestB;
     });
-    for (const deviceSessions of devices.slice(1)) {
+    for (const deviceSessions of devices.slice(limit)) {
       for (const session of deviceSessions) {
         try {
-          await terminateSession(session.sessionKey, DUPLICATE_SESSION_MESSAGE);
+          await terminateSession(session.sessionKey, duplicateSessionMessage(limit));
         } catch (err) {
           console.error('[scheduler] terminate_session failed:', err.message);
         }

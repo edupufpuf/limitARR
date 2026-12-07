@@ -40,7 +40,13 @@ import {
 import { matchByEmailOrUsername } from '../userMatch.js';
 import { getLimitarrUsers } from '../services/users.js';
 import { runPollCycle } from '../scheduler.js';
-import { isSessionGuardEnabled, setSessionGuardEnabled } from '../sessionGuard.js';
+import {
+  resolveMaxStreams,
+  getGlobalMaxStreams,
+  getUserMaxStreamsOverride,
+  setUserMaxStreams,
+  setSessionGuardEnabled,
+} from '../sessionGuard.js';
 import { isGlobalPauseEnabled, setGlobalPauseEnabled } from '../pause.js';
 import { getVersionInfo } from '../services/version.js';
 import {
@@ -636,16 +642,60 @@ router.get('/users', ah(async (req, res) => {
   res.json(await getLimitarrUsers());
 }));
 
-// Pedido de Edu (2 ago 2026): solo el admin decide si a un usuario se le
-// corta la sesión de Plex duplicada (activado por defecto, ver
-// sessionGuard.js) — no es un ajuste que el propio usuario controle.
+// Máximo de streams simultáneos de Plex por usuario (corte por el guardián de
+// sesiones, ver sessionGuard.js). Solo el admin lo decide. `maxStreams` es el
+// override propio del usuario (null = hereda de grupo > rol > global, 0 = sin
+// límite); `limit`/`source` son el valor efectivo y de dónde sale.
+function sessionGuardPayload(userId) {
+  const { limit, source } = resolveMaxStreams(userId);
+  return {
+    enabled: limit > 0,
+    maxStreams: getUserMaxStreamsOverride(userId),
+    limit,
+    source,
+    globalDefault: getGlobalMaxStreams(),
+  };
+}
+
+// number >= 0, o null = hereda; undefined si el valor no es válido.
+function parseMaxStreams(value) {
+  if (value === null || value === '') return null;
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 0 && n <= 50 ? n : undefined;
+}
+
 router.get('/users/:userId/session-guard', (req, res) => {
-  res.json({ enabled: isSessionGuardEnabled(Number(req.params.userId)) });
+  res.json(sessionGuardPayload(Number(req.params.userId)));
 });
 
 router.put('/users/:userId/session-guard', (req, res) => {
-  setSessionGuardEnabled(Number(req.params.userId), Boolean(req.body?.enabled));
-  res.json({ enabled: isSessionGuardEnabled(Number(req.params.userId)) });
+  const userId = Number(req.params.userId);
+  if (req.body?.maxStreams !== undefined) {
+    const n = parseMaxStreams(req.body.maxStreams);
+    if (n === undefined) return res.status(400).json({ error: 'invalid_max_streams' });
+    setUserMaxStreams(userId, n);
+  } else {
+    setSessionGuardEnabled(userId, Boolean(req.body?.enabled));
+  }
+  res.json(sessionGuardPayload(userId));
+});
+
+router.put('/groups/:id/max-streams', (req, res) => {
+  const id = Number(req.params.id);
+  if (!groupExists.get(id)) return res.status(404).json({ error: 'group_not_found' });
+  const n = parseMaxStreams(req.body?.maxStreams);
+  if (n === undefined) return res.status(400).json({ error: 'invalid_max_streams' });
+  db.prepare('UPDATE groups SET max_streams = ? WHERE id = ?').run(n, id);
+  res.json({ ok: true, maxStreams: n });
+});
+
+router.put('/roles/:id/max-streams', (req, res) => {
+  const id = Number(req.params.id);
+  if (!db.prepare('SELECT id FROM roles WHERE id = ?').get(id)) return res.status(404).json({ error: 'role_not_found' });
+  const n = parseMaxStreams(req.body?.maxStreams);
+  if (n === undefined) return res.status(400).json({ error: 'invalid_max_streams' });
+  db.prepare('UPDATE roles SET max_streams = ? WHERE id = ?').run(n, id);
+  res.json({ ok: true, maxStreams: n });
 });
 
 // --- Pausa global ---

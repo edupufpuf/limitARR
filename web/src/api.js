@@ -28,8 +28,12 @@ export const api = {
 
   users: () => request('/users'),
   sessionGuard: (userId) => request(`/users/${userId}/session-guard`),
-  updateSessionGuard: (userId, enabled) =>
-    request(`/users/${userId}/session-guard`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  updateSessionGuard: (userId, maxStreams) =>
+    request(`/users/${userId}/session-guard`, { method: 'PUT', body: JSON.stringify({ maxStreams }) }),
+  setGroupMaxStreams: (id, maxStreams) =>
+    request(`/groups/${id}/max-streams`, { method: 'PUT', body: JSON.stringify({ maxStreams }) }),
+  setRoleMaxStreams: (id, maxStreams) =>
+    request(`/roles/${id}/max-streams`, { method: 'PUT', body: JSON.stringify({ maxStreams }) }),
   pause: () => request('/pause'),
   setPause: (enabled) => request('/pause', { method: 'PUT', body: JSON.stringify({ enabled }) }),
   myQuota: () => request('/me/quota'),
