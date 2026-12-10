@@ -132,7 +132,10 @@ test('notifyStillUnavailable: no avisa si ya está disponible en Plex', async ()
   }
 });
 
-test('notifyStillUnavailable: no vuelve a consultar contenido ya resuelto', async () => {
+test('notifyStillUnavailable: un \'watched\' registrado no corta el recordatorio si sigue sin estar en Plex', async () => {
+  upsertSetting('seerr_url', 'http://seerr.test');
+  upsertSetting('seerr_api_key', 'test-key');
+  upsertSetting('telegram_bot_token', 'test-bot-token');
   db.prepare(`
     INSERT OR REPLACE INTO libraries (id, name, section_type, kind, enabled, default_limit)
     VALUES (9702, 'Películas', 'movie', 'standard', 1, 4)
@@ -141,24 +144,74 @@ test('notifyStillUnavailable: no vuelve a consultar contenido ya resuelto', asyn
     INSERT INTO decisions_log
       (request_id, user_id, username, library_id, media_title, media_type, tmdb_id, decision, created_at)
     VALUES
-      (9803, 9802, 'jesus', 9702, 'Ya vista', 'movie', 555003, 'approved', datetime('now', '-13 hours')),
-      (9803, 9802, 'jesus', 9702, 'Ya vista', 'movie', 555003, 'watched', datetime('now', '-1 hour'))
+      (9803, 9802, 'jesus', 9702, 'Marcada vista', 'movie', 555003, 'approved', datetime('now', '-20 days')),
+      (9803, 9802, 'jesus', 9702, 'Marcada vista', 'movie', 555003, 'unavailable_reminder', datetime('now', '-8 days')),
+      (9803, 9802, 'jesus', 9702, 'Marcada vista', 'movie', 555003, 'watched', datetime('now', '-5 days'))
+  `).run();
+  db.prepare(`
+    INSERT INTO telegram_links (user_id, chat_id, linked_at) VALUES (9802, 'chat-9802', datetime('now'))
   `).run();
 
+  const sentMessages = [];
   const originalFetch = global.fetch;
-  let fetches = 0;
-  global.fetch = async () => {
-    fetches += 1;
-    throw new Error('no debería consultar contenido resuelto');
+  global.fetch = async (input, options) => {
+    const url = String(input);
+    if (url === 'http://seerr.test/api/v1/movie/555003') {
+      return new Response(JSON.stringify({ mediaInfo: { status: 3 } }), { status: 200 });
+    }
+    if (url.includes('api.telegram.org')) {
+      sentMessages.push(JSON.parse(options.body));
+      return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
+    }
+    throw new Error(`unexpected fetch ${url}`);
   };
 
   try {
     await notifyStillUnavailable();
-    assert.equal(fetches, 0);
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0].chat_id, 'chat-9802');
   } finally {
     global.fetch = originalFetch;
     db.prepare('DELETE FROM decisions_log WHERE request_id = 9803').run();
+    db.prepare('DELETE FROM telegram_links WHERE user_id = 9802').run();
     db.prepare('DELETE FROM libraries WHERE id = 9702').run();
+    db.prepare("DELETE FROM settings WHERE key IN ('seerr_url', 'seerr_api_key', 'telegram_bot_token')").run();
+  }
+});
+
+test('notifyStillUnavailable: no vuelve a consultar lo que ya se vio disponible', async () => {
+  upsertSetting('seerr_url', 'http://seerr.test');
+  upsertSetting('seerr_api_key', 'test-key');
+  db.prepare(`
+    INSERT OR REPLACE INTO libraries (id, name, section_type, kind, enabled, default_limit)
+    VALUES (9703, 'Películas', 'movie', 'standard', 1, 4)
+  `).run();
+  db.prepare(`
+    INSERT INTO decisions_log
+      (request_id, user_id, username, library_id, media_title, media_type, tmdb_id, decision, created_at)
+    VALUES (9804, 9803, 'jesus', 9703, 'Ya llegó', 'movie', 555004, 'approved', datetime('now', '-13 hours'))
+  `).run();
+
+  const originalFetch = global.fetch;
+  let fetches = 0;
+  global.fetch = async (input) => {
+    if (String(input) === 'http://seerr.test/api/v1/movie/555004') {
+      fetches += 1;
+      return new Response(JSON.stringify({ mediaInfo: { status: 5 } }), { status: 200 });
+    }
+    throw new Error(`unexpected fetch ${input}`);
+  };
+
+  try {
+    await notifyStillUnavailable();
+    assert.equal(fetches, 1);
+    await notifyStillUnavailable();
+    assert.equal(fetches, 1);
+  } finally {
+    global.fetch = originalFetch;
+    db.prepare('DELETE FROM decisions_log WHERE request_id = 9804').run();
+    db.prepare('DELETE FROM libraries WHERE id = 9703').run();
+    db.prepare("DELETE FROM settings WHERE key IN ('seerr_url', 'seerr_api_key')").run();
   }
 });
 

@@ -103,11 +103,16 @@ const getDueUnavailableApprovals = db.prepare(`
   WHERE dl.decision = 'approved' AND dl.voided_at IS NULL AND l.enabled = 1
     AND dl.tmdb_id IS NOT NULL AND dl.user_id IS NOT NULL
     AND dl.created_at <= datetime('now', '-' || ? || ' hours')
+    -- Solo 'dismissed' (quitada del cupo a mano) corta el recordatorio. Un
+    -- 'watched'/'expired' NO: puede quedar registrado aunque el contenido siga
+    -- sin estar en Plex, y entonces el recordatorio semanal dejaba de salir
+    -- para siempre. Lo que manda es la disponibilidad real en Seerr; el tráfico
+    -- lo acota knownAvailableUnits.
     AND NOT EXISTS (
       SELECT 1 FROM decisions_log resolved
       WHERE resolved.request_id = dl.request_id AND resolved.media_type = dl.media_type
         AND COALESCE(resolved.season_number, -1) = COALESCE(dl.season_number, -1)
-        AND resolved.decision IN ('watched', 'expired', 'dismissed')
+        AND resolved.decision = 'dismissed'
     )
     AND NOT EXISTS (
       SELECT 1 FROM decisions_log r
@@ -511,12 +516,19 @@ export async function refreshStaleAndNotify() {
 // 'unavailable_reminder' en decisions_log fija cuándo puede salir el siguiente.
 // Se agrupan las películas por kind (HD/4K) para consultar Seerr una vez por
 // biblioteca en vez de una por título.
+// Aprobaciones ya vistas disponibles en Seerr: no se vuelven a consultar cada
+// hora (contenido que ya llegó no deja de estar disponible; si se borra, la
+// solicitud se anula y sale sola de la consulta). Vive en memoria: tras un
+// reinicio hay un único barrido completo.
+const knownAvailableUnits = new Set();
+const unitKey = (row) => `${row.request_id}:${row.media_type}:${row.season_number ?? -1}`;
+
 export async function notifyStillUnavailable() {
   if (!isNotificationEnabled('still_unavailable')) return;
   const rows = getDueUnavailableApprovals.all(
     STILL_UNAVAILABLE_HOURS,
     STILL_UNAVAILABLE_REPEAT_DAYS
-  );
+  ).filter((row) => !knownAvailableUnits.has(unitKey(row)));
   if (rows.length === 0) return;
 
   const movieTmdbIdsByKind = new Map();
@@ -542,9 +554,13 @@ export async function notifyStillUnavailable() {
       const details = tvDetailsCache.get(cacheKey);
       // seasonStatuses null = error de red: no se sabe, no se avisa de nada.
       unavailable = details?.seasonStatuses != null && (details.seasonStatuses[row.season_number] ?? 0) < 4;
+      if (details?.seasonStatuses != null && !unavailable) knownAvailableUnits.add(unitKey(row));
     } else {
       const kind = row.library_kind || 'standard';
-      unavailable = movieAvailabilityByKind.get(kind)?.get(row.tmdb_id)?.unavailable ?? false;
+      const availability = movieAvailabilityByKind.get(kind)?.get(row.tmdb_id);
+      unavailable = availability?.unavailable ?? false;
+      // status null = error al consultar Seerr: no se sabe, se reintenta luego.
+      if (availability?.status != null && !unavailable) knownAvailableUnits.add(unitKey(row));
     }
     if (!unavailable) continue; // ya llegó entretanto, no hace falta avisar de esto
 
