@@ -85,6 +85,62 @@ test('/pendientes: con chat vinculado, lista lo pendiente de todas sus bibliotec
   }
 });
 
+test('/pendientes: no lista lo que aún no está disponible en Plex', async () => {
+  upsertSetting('telegram_bot_token', 'test-bot-token');
+  upsertSetting('tautulli_url', 'http://tautulli.test');
+  upsertSetting('tautulli_api_key', 'test-key');
+  upsertSetting('seerr_url', 'http://seerr.test');
+  upsertSetting('seerr_api_key', 'test-key');
+  db.prepare("INSERT INTO telegram_links (user_id, chat_id, linked_at) VALUES (962, 'chat-962', datetime('now'))").run();
+  db.prepare(`
+    INSERT OR REPLACE INTO libraries (id, name, section_type, kind, enabled, default_limit, expiry_days)
+    VALUES (9602, 'Películas', 'movie', 'standard', 1, 4, 0)
+  `).run();
+  db.prepare(`
+    INSERT INTO decisions_log (request_id, user_id, username, library_id, media_title, media_type, tmdb_id, decision, created_at)
+    VALUES
+      (9621, 962, 'jesuly', 9602, 'Ya en Plex', 'movie', 777001, 'approved', datetime('now', '-3 days')),
+      (9622, 962, 'jesuly', 9602, 'Aún no llegó', 'movie', 777002, 'approved', datetime('now', '-3 days'))
+  `).run();
+
+  const sent = [];
+  const originalFetch = global.fetch;
+  global.fetch = async (input, options) => {
+    const url = String(input);
+    if (url.startsWith('http://tautulli.test')) {
+      return new Response(JSON.stringify({ response: { result: 'success', data: [] } }), { status: 200 });
+    }
+    if (url.startsWith('http://seerr.test/api/v1/movie/777001')) {
+      return new Response(JSON.stringify({ mediaInfo: { status: 5 } }), { status: 200 });
+    }
+    if (url.startsWith('http://seerr.test/api/v1/movie/777002')) {
+      return new Response(JSON.stringify({ mediaInfo: { status: 3 } }), { status: 200 });
+    }
+    if (url.startsWith('http://seerr.test')) {
+      return new Response(JSON.stringify({}), { status: 200 });
+    }
+    if (url.includes('api.telegram.org')) {
+      sent.push({ url, body: JSON.parse(options.body) });
+      return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+
+  try {
+    await processUpdates([pendienteUpdate('chat-962')]);
+    const allText = sent.map((s) => JSON.stringify(s.body)).join('\n');
+    assert.match(allText, /Ya en Plex/);
+    assert.doesNotMatch(allText, /Aún no llegó/);
+  } finally {
+    global.fetch = originalFetch;
+    db.prepare('DELETE FROM decisions_log WHERE library_id = 9602').run();
+    db.prepare('DELETE FROM quota_cache WHERE library_id = 9602').run();
+    db.prepare('DELETE FROM telegram_links WHERE user_id = 962').run();
+    db.prepare('DELETE FROM libraries WHERE id = 9602').run();
+    db.prepare("DELETE FROM settings WHERE key IN ('telegram_bot_token', 'tautulli_url', 'tautulli_api_key', 'seerr_url', 'seerr_api_key')").run();
+  }
+});
+
 test('/pendientes: sin nada pendiente, lo dice', async () => {
   upsertSetting('telegram_bot_token', 'test-bot-token');
   upsertSetting('tautulli_url', 'http://tautulli.test');

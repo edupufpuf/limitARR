@@ -6,7 +6,7 @@ import { getRawSetting, setRawSetting } from './settings.js';
 import { listPendingRequests, approveRequest, declineRequest, getMediaDetails, getMovieAvailability, listRecentlyApprovedRequests, createSeasonRequest } from './services/seerr.js';
 import { getUsers, getActiveSessions, terminateSession } from './services/tautulli.js';
 import { getBalance, getMonthlyTotalQuota, reconcileVoidedRequests, refreshQuotaCache, listStaleOutstandingPairs, normalize, getRequestHold, clearRequestHold, pruneStaleQuotaCache, isSeasonWatched, findWatchDateForUnit, repairFalseDeletedUnwatched } from './quota.js';
-import { sendMessage, getNotifyTarget, pendingButton, isNotificationEnabled, renderNotificationMessage } from './services/telegram.js';
+import { sendMessage, getNotifyTarget, pendingButton, isNotificationEnabled, renderNotificationMessage, watchablePendingItems } from './services/telegram.js';
 import { matchByEmailOrUsername } from './userMatch.js';
 import { resolveMaxStreams } from './sessionGuard.js';
 import { getBroadcastSettings, hasSeenBroadcast, markBroadcastSeen } from './services/broadcast.js';
@@ -394,7 +394,7 @@ async function notifyApproved(base, pendingItems) {
   const chatId = getChatId.get(base.userId)?.chat_id;
   if (!chatId) return;
   const libraryName = getLibraryName.get(base.libraryId)?.name ?? `biblioteca #${base.libraryId}`;
-  const titles = pendingItems.map((item) => item.title).filter(Boolean);
+  const titles = watchablePendingItems(pendingItems).map((item) => item.title).filter(Boolean);
   const list = titles.length > 0
     ? titles.map((t) => `• ${t}`).join('\n')
     : 'nada más por ahora';

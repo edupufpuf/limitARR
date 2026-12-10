@@ -2109,7 +2109,8 @@ const getPendingRequestedAt = db.prepare(`
 `);
 
 function pendingSummaryItem(item) {
-  if (!item?.title) return null;
+  // Solo lo que ya está en Plex: lo no disponible no es "por ver" todavía.
+  if (!item?.title || item.unavailable) return null;
   return {
     title: item.title,
     requestedAt: item.requestedAt ?? (

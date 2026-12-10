@@ -337,7 +337,16 @@ function requestedAtLine(requestedAt, nowMs = Date.now()) {
   return `Pedido: ${date} (hace ${days} ${days === 1 ? 'día' : 'días'})`;
 }
 
-async function sendPendingItemsMessage(chatId, messageThreadId, pendingItems) {
+// "Pendiente de ver" en Telegram = solo lo que ya se puede ver en Plex. Lo
+// aprobado que aún no ha llegado no se le puede pedir al usuario que lo vea
+// (caso jesuly: se le listaba una película que todavía no tenía); de eso ya
+// avisa el recordatorio de "aún no disponible".
+export function watchablePendingItems(items) {
+  return (items || []).filter((item) => !item?.unavailable);
+}
+
+async function sendPendingItemsMessage(chatId, messageThreadId, allPendingItems) {
+  const pendingItems = watchablePendingItems(allPendingItems);
   if (pendingItems.length === 0) {
     await sendMessage(chatId, 'No tienes nada pendiente de ver ahora mismo.', { messageThreadId });
     return;
