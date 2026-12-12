@@ -37,7 +37,15 @@ const getChatId = db.prepare('SELECT chat_id FROM telegram_links WHERE user_id =
 // decisions_log, limitARR nunca lo vio pasar por la cola de pendientes —
 // alguien lo aprobó directo en Seerr (admin autoaprobado, o aprobado a mano
 // en la web de Seerr). Aviso informativo aparte, sin cupo de por medio.
-const hasAnyDecisionForRequest = db.prepare('SELECT 1 FROM decisions_log WHERE request_id = ? LIMIT 1');
+// Si ya hay una aprobación (viva o anulada) de esa solicitud, limitARR ya la
+// conoce. Cualquier otra decisión previa (sin cupo, aplazada, pausa...) NO
+// cuenta: si después alguien la aprueba a mano en Seerr, hay que registrarla
+// o no sale ni en pendientes ni en lo pedido (caso Sebe, «La sociedad de la nieve»).
+const hasApprovalForRequest = db.prepare(`
+  SELECT 1 FROM decisions_log
+  WHERE request_id = ? AND decision IN ('approved', 'approved_outside_limitarr')
+  LIMIT 1
+`);
 const insertBypassedApprovalLog = db.prepare(`
   INSERT INTO decisions_log (request_id, user_id, username, library_id, media_title, media_type, tmdb_id, season_number, decision)
   VALUES (@requestId, @userId, @username, @libraryId, @mediaTitle, @mediaType, @tmdbId, @seasonNumber, 'approved_outside_limitarr')
@@ -716,7 +724,9 @@ export async function enforceBroadcast() {
 // informativo aparte (sin cupo, no hay saldo que dar), una vez por
 // request_id — se marca en el Registro para no repetir.
 export async function notifyBypassedApprovals() {
-  if (!isNotificationEnabled('bypassed_approved')) return;
+  // El toggle del aviso solo decide si se manda el Telegram: registrar la
+  // aprobación hay que hacerlo siempre, si no desaparece del cupo y del panel.
+  const notify = isNotificationEnabled('bypassed_approved');
 
   let requests;
   try {
@@ -725,7 +735,7 @@ export async function notifyBypassedApprovals() {
     console.error('[scheduler] listRecentlyApprovedRequests failed:', err.message);
     return;
   }
-  const pending = requests.filter((r) => !hasAnyDecisionForRequest.get(r.id));
+  const pending = requests.filter((r) => !hasApprovalForRequest.get(r.id));
   if (pending.length === 0) return;
 
   const tautulliUsers = await getLimitarrUsers();
@@ -766,7 +776,7 @@ export async function notifyBypassedApprovals() {
       insertBypassedApprovalLog.run(base);
     }
 
-    if (!tautulliUser) continue;
+    if (!notify || !tautulliUser) continue;
     const chatId = getChatId.get(tautulliUser.id)?.chat_id;
     if (!chatId) continue;
     const text = renderNotificationMessage('bypassed_approved', { titulo: mediaTitle ?? 'tu solicitud' });

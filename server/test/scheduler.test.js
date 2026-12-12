@@ -730,6 +730,80 @@ test('notifyBypassedApprovals: no avisa de lo que limitARR ya procesó', async (
   }
 });
 
+// Caso Sebe («La sociedad de la nieve», dic 2026): solicitudes aprobadas a mano
+// en Seerr que no se registraban y no salían ni en pendientes ni en lo pedido.
+async function runBypassCase({ requestId, priorDecision = null, notifyEnabled = true }) {
+  upsertSetting('tautulli_url', 'http://tautulli.test');
+  upsertSetting('tautulli_api_key', 'test-key');
+  upsertSetting('seerr_url', 'http://seerr.test');
+  upsertSetting('seerr_api_key', 'test-key');
+  upsertSetting('telegram_bot_token', 'test-bot-token');
+  if (!notifyEnabled) upsertSetting('telegram_notify_bypassed_approved', '0');
+  db.prepare(`
+    INSERT OR REPLACE INTO libraries (id, name, section_type, kind, enabled, default_limit)
+    VALUES (9902, 'Películas', 'movie', 'standard', 1, 4)
+  `).run();
+  if (priorDecision) {
+    db.prepare(`
+      INSERT INTO decisions_log (request_id, user_id, username, library_id, media_title, media_type, tmdb_id, decision)
+      VALUES (?, 953, 'sebe', 9902, 'La sociedad de la nieve', 'movie', 906126, ?)
+    `).run(requestId, priorDecision);
+  }
+  const originalFetch = global.fetch;
+  const sentMessages = [];
+  const mock = mockBypassed({
+    tautulliUsers: [{ user_id: 953, username: 'sebe', is_admin: 0 }],
+    movieRequests: [{
+      id: requestId,
+      status: 2,
+      type: 'movie',
+      media: { tmdbId: 906126 },
+      createdAt: '2026-12-10T10:00:00.000Z',
+      requestedBy: { id: 9, email: null, plexUsername: 'sebe' },
+    }],
+    movieDetails: { 906126: { title: 'La sociedad de la nieve', posterPath: '/n.jpg' } },
+  });
+  global.fetch = async (input, options) => {
+    if (String(input).includes('api.telegram.org')) sentMessages.push(JSON.parse(options.body));
+    return mock(input, options);
+  };
+  try {
+    await notifyBypassedApprovals();
+    return {
+      approved: db.prepare("SELECT * FROM decisions_log WHERE request_id = ? AND decision = 'approved'").all(requestId),
+      sentMessages,
+    };
+  } finally {
+    global.fetch = originalFetch;
+    db.prepare('DELETE FROM decisions_log WHERE request_id = ?').run(requestId);
+    db.prepare('DELETE FROM libraries WHERE id = 9902').run();
+    db.prepare(
+      "DELETE FROM settings WHERE key IN ('tautulli_url', 'tautulli_api_key', 'seerr_url', 'seerr_api_key', 'telegram_bot_token', 'telegram_notify_bypassed_approved')"
+    ).run();
+  }
+}
+
+test('notifyBypassedApprovals: registra lo aprobado a mano en Seerr tras quedarse sin cupo', async () => {
+  const { approved } = await runBypassCase({ requestId: 5004, priorDecision: 'no_quota' });
+  assert.equal(approved.length, 1);
+  assert.equal(approved[0].user_id, 953);
+  assert.equal(approved[0].library_id, 9902);
+
+  // Y no lo duplica en el siguiente ciclo.
+  db.prepare(`
+    INSERT INTO decisions_log (request_id, user_id, username, library_id, media_title, media_type, tmdb_id, decision)
+    VALUES (5005, 953, 'sebe', 9902, 'La sociedad de la nieve', 'movie', 906126, 'approved')
+  `).run();
+  const again = await runBypassCase({ requestId: 5005 });
+  assert.equal(again.approved.length, 1);
+});
+
+test('notifyBypassedApprovals: con el aviso desactivado, registra igual pero no manda Telegram', async () => {
+  const { approved, sentMessages } = await runBypassCase({ requestId: 5006, notifyEnabled: false });
+  assert.equal(approved.length, 1);
+  assert.equal(sentMessages.length, 0);
+});
+
 // Issue #13 (fase 3), caso Ted Lasso (4 ago 2026): con sequential_seasons, una
 // solicitud multi-temporada de golpe ya no se rechaza entera — se pide de
 // nuevo solo la más baja en Seerr y el resto queda en season_queue hasta que
