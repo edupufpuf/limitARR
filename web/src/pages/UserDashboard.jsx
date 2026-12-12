@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Wordmark } from '../components/Brand.jsx';
-import { IconBell, IconCalendar, IconChevronRight, IconEye, IconFilm, IconLogout, IconQuestion, IconSave, IconUsers } from '../icons.jsx';
+import { IconBell, IconChevronRight, IconEye, IconFilm, IconLogout, IconQuestion, IconSave, IconUsers } from '../icons.jsx';
 import { PendingDetailModal, MonthlyHistoryModal, RecentlyWatchedPoster } from './Quota.jsx';
 import { SalvadosGrid } from '../components/Salvados.jsx';
 import { QuotaHelpSheet } from '../components/QuotaHelp.jsx';
 import Sheet from '../components/Sheet.jsx';
 import ThemeSwitch from '../components/ThemeSwitch.jsx';
 import { downloadStatusLabel } from '../mediaStatus.js';
-
-// Panel del usuario con estética de app de consumo (tipo Uber): la pantalla
-// principal solo dice cuánto cupo queda en cada biblioteca; todo lo demás
-// (pósters, mensual, salvadas, avisos, ayuda) vive en hojas inferiores.
+import { monthlyQuotaText } from '../monthlyQuotaText.js';
 
 function pct(used, limit) {
   return limit > 0 ? Math.max(0, Math.min(100, (used / limit) * 100)) : 0;
@@ -117,19 +114,18 @@ function LibrarySheet({ library, onClose, onDetail, onMonthly }) {
   );
 }
 
-function MonthlyRow({ label, used, limit, daysUntilReset, onClick }) {
-  const maxed = used >= limit;
+function MonthlyRow({ label, quota, onClick, showBar = false }) {
+  const { remaining, headline, usage } = monthlyQuotaText(quota, { personal: true });
+  const maxed = remaining === 0;
   return (
     <button type="button" onClick={onClick} className="row">
-      <span className="flex-1 min-w-0">
-        <span className="block font-semibold truncate">{label}</span>
-        <span className="block mt-2"><Bar percent={pct(used, limit)} tone={maxed ? 'bg-accent-500' : 'bg-ink'} /></span>
-        {maxed && <span className="block mt-1.5 text-xs text-accent-400">Agotado · vuelve en {plural(daysUntilReset, 'día', 'días')}</span>}
+      <span className="flex-1 min-w-0 text-left">
+        <span className={`block font-semibold tabular-nums ${maxed ? 'text-accent-400' : ''}`}>{headline}</span>
+        <span className="mt-1 block text-xs text-gray-500">{label} · {usage}</span>
+        {showBar && <span className="block mt-2"><Bar percent={pct(quota.used, quota.limit)} tone={maxed ? 'bg-accent-500' : 'bg-ink'} /></span>}
+        {maxed && <span className="block mt-1.5 text-xs text-accent-400">Se renueva en {plural(quota.daysUntilReset, 'día', 'días')}</span>}
       </span>
-      <span className={`text-xl font-bold tabular-nums ${maxed ? 'text-accent-400' : 'text-gray-50'}`}>
-        {used}<span className="text-sm text-gray-500 font-medium">/{limit}</span>
-      </span>
-      <IconChevronRight className="h-5 w-5 text-gray-600" />
+      <IconChevronRight className="h-5 w-5 flex-shrink-0 text-gray-600" />
     </button>
   );
 }
@@ -140,10 +136,10 @@ function MonthlySheet({ quota, onClose, onHistory }) {
   return (
     <Sheet title="Este mes" subtitle="Lo pedido cuenta aunque ya lo hayas visto." onClose={onClose}>
       {mt?.enabled && (
-        <MonthlyRow label="Todas las bibliotecas" used={mt.used} limit={mt.limit} daysUntilReset={mt.daysUntilReset} onClick={() => onHistory(null)} />
+        <MonthlyRow label="Todas las bibliotecas" quota={mt} showBar onClick={() => onHistory(null)} />
       )}
       {perLibrary.map((l) => (
-        <MonthlyRow key={l.libraryId} label={l.libraryName} used={l.monthly.used} limit={l.monthly.limit} daysUntilReset={l.monthly.daysUntilReset} onClick={() => onHistory(l)} />
+        <MonthlyRow key={l.libraryId} label={l.libraryName} quota={l.monthly} showBar onClick={() => onHistory(l)} />
       ))}
     </Sheet>
   );
@@ -326,8 +322,7 @@ export default function UserDashboard({ session, impersonating, onLoggedOut }) {
   const libraries = quota?.libraries ?? [];
   const openLibrary = libraries.find((l) => l.libraryId === openLibraryId);
   const mt = quota?.monthlyTotal;
-  const hasMonthly = mt?.enabled || libraries.some((l) => l.monthly?.enabled);
-  const monthlyMaxed = (mt?.enabled && mt.used >= mt.limit) || libraries.some((l) => l.monthly?.enabled && l.monthly.used >= l.monthly.limit);
+  const monthlyLibraries = libraries.filter((l) => l.monthly?.enabled);
   const watched = quota?.recentlyWatched ?? [];
   const initial = (session?.username ?? '?').slice(0, 1).toUpperCase();
 
@@ -377,15 +372,18 @@ export default function UserDashboard({ session, impersonating, onLoggedOut }) {
           )}
         </section>
 
+        {(mt?.enabled || monthlyLibraries.length > 0) && (
+          <section aria-label="Cupo mensual" className="mt-6">
+            {mt?.enabled ? (
+              <MonthlyRow label="Todas las bibliotecas" quota={mt} onClick={() => setSheet('monthly')} />
+            ) : monthlyLibraries.map((l) => (
+              <MonthlyRow key={l.libraryId} label={l.libraryName} quota={l.monthly} onClick={() => setSheet('monthly')} />
+            ))}
+          </section>
+        )}
+
         {quota && (
           <nav aria-label="Más" className="mt-8 -mx-5 px-5 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
-            {hasMonthly && (
-              <button type="button" onClick={() => setSheet('monthly')} className={`chip ${monthlyMaxed ? 'bg-accent-50 text-accent-400' : ''}`}>
-                <IconCalendar className="h-4 w-4" />
-                Este mes
-                {mt?.enabled && <span className="tabular-nums text-gray-500">{mt.used}/{mt.limit}</span>}
-              </button>
-            )}
             {salvados.length > 0 && (
               <button type="button" onClick={() => setSheet('salvadas')} className="chip">
                 <IconSave className="h-4 w-4" />

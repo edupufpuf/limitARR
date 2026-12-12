@@ -4,6 +4,7 @@ import { SalvadosGrid } from '../components/Salvados.jsx';
 import Sheet from '../components/Sheet.jsx';
 import { IconSearch, IconChevronRight, IconUsers } from '../icons.jsx';
 import { useDirty } from '../DirtyGuard.jsx';
+import { monthlyQuotaText } from '../monthlyQuotaText.js';
 
 function FichaRow({ label, children }) {
   return (
@@ -409,6 +410,7 @@ function UserFichaModal({ user, group, role, allGroups, allRoles, overrides, mon
   const quotaEntry =
     quotaAll.find((q) => q.userId === user.id) ??
     quotaAll.find((q) => q.isGroup && q.members?.includes(user.username));
+  const monthlyTotal = quotaEntry?.monthlyTotal?.enabled ? monthlyQuotaText(quotaEntry.monthlyTotal) : null;
   const myPending = pendingAll.filter((p) => p.userId === user.id);
   const myLink = links.find((l) => l.user_id === user.id) ?? null;
   const mySalvados = salvadosAll.filter((s) => s.user_id === user.id);
@@ -616,18 +618,23 @@ function UserFichaModal({ user, group, role, allGroups, allRoles, overrides, mon
                 cualquier miembro cuenta aquí.
               </p>
             )}
-            {quotaEntry?.monthlyTotal?.enabled && (
+            {monthlyTotal && (
               <div className="text-xs text-gray-400">
-                📅 Cupo mensual total (todas las bibliotecas): {quotaEntry.monthlyTotal.used}/{quotaEntry.monthlyTotal.limit}
+                <p className="font-semibold">{monthlyTotal.headline}</p>
+                <p>{monthlyTotal.usage} · Todas las bibliotecas</p>
               </div>
             )}
             {quotaEntry?.libraries.map((lib) => {
               const pct = lib.limitApplied > 0 ? Math.round((lib.balance / lib.limitApplied) * 100) : 0;
               const busy = cupoBusy[lib.libraryId];
+              const monthly = lib.monthly?.enabled ? monthlyQuotaText(lib.monthly) : null;
               return (
                 <div key={lib.libraryId}>
                   <div className="flex items-center gap-3 text-sm mb-1">
-                    <span className="flex-1 font-medium truncate">{lib.libraryName}</span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block truncate font-medium">{lib.libraryName}</span>
+                      {monthly && <span className="block text-xs text-gray-500">{monthly.headline} · {monthly.usage}</span>}
+                    </span>
                     <span className="tabular-nums">{lib.balance} / {lib.limitApplied}</span>
                     <button
                       onClick={() => manualChargeCupo(lib.libraryId)}

@@ -5,6 +5,7 @@ import Sheet from '../components/Sheet.jsx';
 import { SalvadosGrid } from '../components/Salvados.jsx';
 import QuotaHelp from '../components/QuotaHelp.jsx';
 import { downloadStatusLabel, downloadStatusColor, downloadStatusBg, downloadStatusChipText } from '../mediaStatus.js';
+import { monthlyQuotaText } from '../monthlyQuotaText.js';
 
 // Recarga entera tras suplantar: la sesión (cookie) ya quedó en role='user' en
 // el servidor, y App.jsx solo lee /auth/me al montar — el reload es más simple
@@ -1155,6 +1156,7 @@ function UserRow({ user, onOpen }) {
 
 function UserSheet({ user, salvados = [], onClose, onReset, onDismiss, onManualCharge, onDetail, onMonthlyHistory, resetting, charging }) {
   const canImpersonate = !user.isGroup && user.source !== 'seerr';
+  const monthlyTotal = user.monthlyTotal?.enabled ? monthlyQuotaText(user.monthlyTotal) : null;
   const pendingContent = user.libraries.flatMap((lib) =>
     (lib.pendingItems ?? []).map((item) => ({ item, lib }))
   );
@@ -1170,18 +1172,20 @@ function UserSheet({ user, salvados = [], onClose, onReset, onDismiss, onManualC
         </button>
       )}
 
-      {user.monthlyTotal?.enabled && (
+      {monthlyTotal && (
         <button
           type="button"
           onClick={() => onMonthlyHistory(user, null)}
-          title="Cupo mensual total: cosas aprobadas este mes en cualquier biblioteca"
+          title="Ver historial del cupo mensual total"
           className="row"
         >
-          <span className="flex-1 text-sm font-semibold">Mensual total</span>
-          <span className={`text-sm font-semibold tabular-nums ${user.monthlyTotal.used >= user.monthlyTotal.limit ? 'text-accent-400' : 'text-gray-50'}`}>
-            {user.monthlyTotal.used}/{user.monthlyTotal.limit}
+          <span className="flex-1 min-w-0 text-left">
+            <span className={`block text-sm font-semibold tabular-nums ${monthlyTotal.remaining === 0 ? 'text-accent-400' : ''}`}>
+              {monthlyTotal.headline}
+            </span>
+            <span className="block text-xs text-gray-500">{monthlyTotal.usage} · Todas las bibliotecas</span>
           </span>
-          <IconChevronRight className="w-4 h-4 text-gray-600" />
+          <IconChevronRight className="w-4 h-4 flex-shrink-0 text-gray-600" />
         </button>
       )}
 
@@ -1253,19 +1257,21 @@ function UserSheet({ user, salvados = [], onClose, onReset, onDismiss, onManualC
 
       {user.libraries.map((lib) => {
         const key = `${user.userId}-${lib.libraryId}`;
+        const monthly = lib.monthly?.enabled ? monthlyQuotaText(lib.monthly) : null;
         return (
           <section key={key} className="py-5 border-b border-bg-700 last:border-b-0">
             <div className="flex items-end justify-between gap-3 mb-2">
               <div className="min-w-0">
                 <h3 className="font-semibold truncate">{lib.libraryName}</h3>
-                {lib.monthly?.enabled && (
+                {monthly && (
                   <button
                     type="button"
                     onClick={() => onMonthlyHistory(user, lib)}
-                    className={`text-xs tabular-nums hover:underline ${lib.monthly.used >= lib.monthly.limit ? 'text-accent-400' : 'text-gray-500'}`}
-                    title="Cupo mensual: cosas aprobadas este mes, aunque se vean"
+                    className={`text-left text-xs tabular-nums hover:underline ${monthly.remaining === 0 ? 'text-accent-400' : 'text-gray-500'}`}
+                    title="Ver historial del cupo mensual"
                   >
-                    Este mes {lib.monthly.used}/{lib.monthly.limit}
+                    <span className="block font-semibold">{monthly.headline}</span>
+                    <span className="block">{monthly.usage}</span>
                   </button>
                 )}
               </div>
