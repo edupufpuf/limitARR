@@ -782,13 +782,27 @@ test('GET /quota: recentlyWatched trae los últimos 30 días sin duplicar pelíc
     VALUES (-9106, 1892, 1782, 'Borrada antigua', 'movie', 9106, 'deleted_unwatched', datetime('now', '-31 days'))
   `).run();
 
+  db.prepare(`
+    INSERT INTO decisions_log (request_id, user_id, library_id, media_title, media_type, decision)
+    VALUES (-9107, 1892, 1782, 'Sigue en Plex', 'movie', 'deleted_unwatched')
+  `).run();
+
+  db.prepare(`
+    INSERT INTO decisions_log (request_id, user_id, library_id, media_title, media_type, tmdb_id, decision)
+    VALUES (-9108, 1892, 1782, 'Disponible en Seerr', 'movie', 9108, 'deleted_unwatched')
+  `).run();
+
   const originalFetch = global.fetch;
   global.fetch = async (input) => {
     const url = String(input);
     if (url.startsWith('http://tautulli.test')) {
       const cmd = new URL(url).searchParams.get('cmd');
-      const data = cmd === 'get_users' ? [{ user_id: 1892, username: 'jesus' }] : { data: [] };
+      const data = cmd === 'get_users' ? [{ user_id: 1892, username: 'jesus' }]
+        : { data: cmd === 'get_library_media_info' ? [{ rating_key: '123', title: 'Sigue en Plex', media_type: 'movie' }] : [] };
       return new Response(JSON.stringify({ response: { result: 'success', data } }), { status: 200 });
+    }
+    if (new URL(url).pathname === '/api/v1/movie/9108') {
+      return Response.json({ mediaInfo: { status: 5, status4k: 1 } });
     }
     if (url.startsWith('http://seerr.test')) {
       return new Response(JSON.stringify({ results: [] }), { status: 200 });
@@ -803,6 +817,10 @@ test('GET /quota: recentlyWatched trae los últimos 30 días sin duplicar pelíc
     assert.equal(user.recentlyWatched.filter((r) => r.title === 'División Palermo - Temporada 2').length, 1);
     assert.equal(user.recentlyWatched[1].posterUrl, 'https://image.tmdb.org/x.jpg');
     assert.deepEqual(user.recentlyDeletedUnwatched.map((r) => r.title), ['Borrada sin verla']);
+    const list = (await agent.get('/api/decisions?decision=deleted_unwatched&q=Sigue%20en%20Plex').expect(200)).body;
+    assert.deepEqual(list, { rows: [], total: 0 });
+    const available = (await agent.get('/api/decisions?decision=deleted_unwatched&q=Disponible%20en%20Seerr').expect(200)).body;
+    assert.deepEqual(available, { rows: [], total: 0 });
     assert.equal(user.recentlyDeletedUnwatched[0].posterUrl, '/borrada.jpg');
   } finally {
     global.fetch = originalFetch;
