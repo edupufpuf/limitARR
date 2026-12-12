@@ -792,6 +792,11 @@ test('GET /quota: recentlyWatched trae los últimos 30 días sin duplicar pelíc
     VALUES (-9108, 1892, 1782, 'Disponible en Seerr', 'movie', 9108, 'deleted_unwatched')
   `).run();
 
+  db.prepare(`
+    INSERT INTO decisions_log (request_id, user_id, library_id, media_title, media_type, decision, voided_at)
+    VALUES (-9109, 1892, 1782, 'Borrado falso corregido', 'movie', 'deleted_unwatched', datetime('now'))
+  `).run();
+
   const originalFetch = global.fetch;
   global.fetch = async (input) => {
     const url = String(input);
@@ -821,6 +826,8 @@ test('GET /quota: recentlyWatched trae los últimos 30 días sin duplicar pelíc
     assert.deepEqual(list, { rows: [], total: 0 });
     const available = (await agent.get('/api/decisions?decision=deleted_unwatched&q=Disponible%20en%20Seerr').expect(200)).body;
     assert.deepEqual(available, { rows: [], total: 0 });
+    const corrected = (await agent.get('/api/decisions?q=Borrado%20falso%20corregido').expect(200)).body;
+    assert.deepEqual(corrected, { rows: [], total: 0 });
     assert.equal(user.recentlyDeletedUnwatched[0].posterUrl, '/borrada.jpg');
   } finally {
     global.fetch = originalFetch;

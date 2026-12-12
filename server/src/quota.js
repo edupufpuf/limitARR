@@ -10,6 +10,8 @@ import {
 } from './services/tautulli.js';
 import {
   listExistingRequestIds,
+  getRequestStatus,
+  isAvailableMediaStatus,
   getSeerrUsers,
   getApprovedRequestsForUser,
   getMediaDetails,
@@ -260,7 +262,7 @@ async function filterCountedThisMonth(rows) {
     if (!tvDetailsCache.has(key)) tvDetailsCache.set(key, await getMediaDetails('tv', r.tmdb_id, r.season_number));
     const details = tvDetailsCache.get(key);
     const status = details?.seasonStatuses?.[r.season_number] ?? 0;
-    const unavailable = details?.seasonStatuses != null && status < 4;
+    const unavailable = details?.seasonStatuses != null && !isAvailableMediaStatus(status);
     if (!unavailable) available.push(r);
   }
   return [...recent, ...available];
@@ -824,7 +826,7 @@ async function computeTvBalance(limit, approvedRows, watchedEpisodes, seasonWatc
       const status = details?.seasonStatuses?.[row.season_number];
       // Si Plex ya contiene la temporada, esa evidencia prevalece sobre un
       // mediaInfo incompleto o atrasado de Seerr.
-      row.unavailable = !plexRatingKey && details?.seasonStatuses != null && (status ?? 0) < 4;
+      row.unavailable = !plexRatingKey && details?.seasonStatuses != null && !isAvailableMediaStatus(status);
       row.media_status = status ?? null;
       // Estado real de la cola de Sonarr para esa temporada (ver getShowDetails).
       row.queue_status = details?.seasonQueueStatus?.[row.season_number] ?? null;
@@ -1719,6 +1721,8 @@ export async function reconcileVoidedRequests() {
   let voided = 0;
   for (const row of rows) {
     if (existingIds.has(Number(row.request_id))) continue;
+    // A cached page can miss a newly created request. Only a direct 404 proves it is gone.
+    if (!shouldVoidApprovedRequest(await getRequestStatus(row.request_id))) continue;
     voided += markRequestVoided.run(row.request_id).changes;
   }
   return voided;
@@ -1981,7 +1985,8 @@ export async function findWatchDateForUnit(userId, libraryId, { requestId, media
 const getDeletedUnwatchedRows = db.prepare(`
   SELECT id, request_id, user_id, library_id, media_title, media_type, tmdb_id, season_number
   FROM decisions_log
-  WHERE decision = 'deleted_unwatched' AND user_id IS NOT NULL AND library_id IS NOT NULL
+  WHERE decision = 'deleted_unwatched' AND voided_at IS NULL
+    AND user_id IS NOT NULL AND library_id IS NOT NULL
 `);
 const markRowWatched = db.prepare(`UPDATE decisions_log SET decision = 'watched', created_at = ? WHERE id = ?`);
 

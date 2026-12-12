@@ -3,7 +3,7 @@ import path from 'node:path';
 import { db } from './db.js';
 import { config } from './config.js';
 import { getRawSetting, setRawSetting } from './settings.js';
-import { listPendingRequests, approveRequest, declineRequest, getMediaDetails, getMovieAvailability, listRecentlyApprovedRequests, createSeasonRequest } from './services/seerr.js';
+import { listPendingRequests, approveRequest, declineRequest, getMediaDetails, getMovieAvailability, listRecentlyApprovedRequests, createSeasonRequest, isAvailableMediaStatus } from './services/seerr.js';
 import { getUsers, getActiveSessions, terminateSession } from './services/tautulli.js';
 import { getBalance, getMonthlyTotalQuota, reconcileVoidedRequests, refreshQuotaCache, listStaleOutstandingPairs, normalize, getRequestHold, clearRequestHold, pruneStaleQuotaCache, isSeasonWatched, findWatchDateForUnit, repairFalseDeletedUnwatched } from './quota.js';
 import { sendMessage, getNotifyTarget, pendingButton, isNotificationEnabled, renderNotificationMessage } from './services/telegram.js';
@@ -541,7 +541,7 @@ export async function notifyStillUnavailable() {
       }
       const details = tvDetailsCache.get(cacheKey);
       // seasonStatuses null = error de red: no se sabe, no se avisa de nada.
-      unavailable = details?.seasonStatuses != null && (details.seasonStatuses[row.season_number] ?? 0) < 4;
+      unavailable = details?.seasonStatuses != null && !isAvailableMediaStatus(details.seasonStatuses[row.season_number]);
     } else {
       const kind = row.library_kind || 'standard';
       unavailable = movieAvailabilityByKind.get(kind)?.get(row.tmdb_id)?.unavailable ?? false;

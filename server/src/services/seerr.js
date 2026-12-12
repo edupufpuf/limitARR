@@ -2,6 +2,10 @@ import { getSettings } from '../settings.js';
 import { getRadarrStatus } from './radarr.js';
 import { getSonarrSeasonStatus } from './sonarr.js';
 
+export function isAvailableMediaStatus(status) {
+  return Number(status) === 4 || Number(status) === 5;
+}
+
 async function call(path, options = {}) {
   const { seerr_url: baseUrl, seerr_api_key: apiKey } = getSettings();
   if (!baseUrl || !apiKey) throw new Error('Seerr no configurado (pestaña Configuración)');
@@ -260,7 +264,7 @@ export async function getShowDetails(tmdbId, seasonNumber = null) {
     for (const s of data.mediaInfo?.seasons || []) {
       const status = Number(s.status ?? 0);
       seasonStatuses[Number(s.seasonNumber)] = status;
-      if (status >= 4) {
+      if (isAvailableMediaStatus(status)) {
         const since = Date.parse(s.updatedAt ?? data.mediaInfo?.mediaAddedAt ?? '');
         seasonAvailableSince[Number(s.seasonNumber)] = Number.isFinite(since) ? since : null;
       }
@@ -277,7 +281,7 @@ export async function getShowDetails(tmdbId, seasonNumber = null) {
     // movieAvailability. Solo se consulta cuando hace falta (temporada pedida,
     // no disponible, sin cola activa) para no golpear Sonarr en cada búsqueda.
     let sonarrLabel = null;
-    if (seasonNumber != null && (seasonStatuses[Number(seasonNumber)] ?? 0) < 4 && !seasonQueueStatus[Number(seasonNumber)]) {
+    if (seasonNumber != null && !isAvailableMediaStatus(seasonStatuses[Number(seasonNumber)]) && !seasonQueueStatus[Number(seasonNumber)]) {
       sonarrLabel = await getSonarrSeasonStatus(data.mediaInfo?.externalServiceId, seasonNumber);
     }
     return {
@@ -337,7 +341,7 @@ async function movieAvailability(tmdbId, is4k) {
   try {
     const data = await call(`/movie/${tmdbId}`);
     const status = Number((is4k ? data.mediaInfo?.status4k : data.mediaInfo?.status) ?? 0);
-    const unavailable = status < 4; // 4 parcial / 5 disponible = ya se puede ver
+    const unavailable = !isAvailableMediaStatus(status);
     // status 3 (PROCESSING) solo significa que Radarr tiene la petición
     // monitorizada — NO que haya una descarga en curso (p.ej. película sin
     // estrenar aún: Radarr la vigila pero no hay nada que bajar todavía). El
@@ -395,12 +399,14 @@ export async function getRequestStatus(requestId) {
   try {
     const res = await fetch(`${baseUrl}/api/v1/request/${requestId}`, {
       headers: { 'X-Api-Key': apiKey },
+      signal: AbortSignal.timeout(5000),
     });
     if (res.status === 404) return 'gone';
     if (!res.ok) return 'unknown';
 
     const data = await res.json();
-    return data.media?.status === 4 || data.media?.status === 5 ? 'available' : 'pending';
+    const status = data.is4k ? data.media?.status4k : data.media?.status;
+    return isAvailableMediaStatus(status) ? 'available' : 'pending';
   } catch {
     return 'unknown';
   }

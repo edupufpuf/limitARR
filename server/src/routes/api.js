@@ -1090,6 +1090,7 @@ async function buildQuotaByUser() {
     SELECT id, library_id, user_id, media_title, media_type, tmdb_id, season_number, poster_url, created_at
     FROM decisions_log
     WHERE decision = 'deleted_unwatched'
+      AND voided_at IS NULL
       AND created_at >= datetime('now', '-30 days')
       AND user_id IS NOT NULL
     ORDER BY created_at DESC
@@ -1935,9 +1936,10 @@ router.get('/decisions', ah(async (req, res) => {
     decisionsParams.push(`%${q}%`, `%${q}%`);
   }
   if (!decision || decision === 'deleted_unwatched') {
+    decisionsWhere.push("(decision <> 'deleted_unwatched' OR voided_at IS NULL)");
     const candidates = db.prepare(`
       SELECT id, library_id, media_title, media_type, tmdb_id, season_number
-      FROM decisions_log WHERE decision = 'deleted_unwatched'
+      FROM decisions_log WHERE decision = 'deleted_unwatched' AND voided_at IS NULL
     `).all();
     const present = await presentDecisionIds(candidates);
     if (present.size) {

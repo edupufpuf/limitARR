@@ -103,12 +103,16 @@ test('reconciliación: usa listados agrupados y omite contenido ya resuelto', as
   insert.run(99702, 'Ya no existe', 'approved');
   insert.run(99703, 'Ya vista', 'approved');
   insert.run(99703, 'Ya vista', 'watched');
+  insert.run(99705, 'Seerr no responde', 'approved');
 
   const calls = [];
   const originalFetch = global.fetch;
   global.fetch = async (input) => {
     const url = new URL(String(input));
     calls.push(url.pathname + url.search);
+    if (url.pathname === '/api/v1/request/99702') return new Response(null, { status: 404 });
+    if (url.pathname === '/api/v1/request/99704') return Response.json({ id: 99704, media: { status: 5 } });
+    if (url.pathname === '/api/v1/request/99705') return new Response(null, { status: 503 });
     const mediaType = url.searchParams.get('mediaType');
     const results = mediaType === 'movie' ? [{ id: 99701 }] : [];
     return new Response(JSON.stringify({ results, pageInfo: { results: results.length } }), { status: 200 });
@@ -120,11 +124,19 @@ test('reconciliación: usa listados agrupados y omite contenido ya resuelto', as
     assert.equal(db.prepare('SELECT voided_at FROM decisions_log WHERE request_id = 99701').get().voided_at, null);
     assert.ok(db.prepare('SELECT voided_at FROM decisions_log WHERE request_id = 99702').get().voided_at);
     assert.equal(db.prepare("SELECT voided_at FROM decisions_log WHERE request_id = 99703 AND decision = 'approved'").get().voided_at, null);
-    assert.equal(calls.length, 2);
-    assert.ok(calls.every((url) => url.includes('filter=all') && !/\/request\/\d+/.test(url)));
+    assert.equal(db.prepare('SELECT voided_at FROM decisions_log WHERE request_id = 99705').get().voided_at, null);
+    assert.equal(calls.filter((url) => url.includes('filter=all')).length, 2);
+    assert.ok(!calls.includes('/api/v1/request/99703'));
+
+    insert.run(99704, 'Nueva y ausente de la cache', 'approved');
+    assert.equal(await reconcileVoidedRequests(), 0);
+    assert.equal(db.prepare('SELECT voided_at FROM decisions_log WHERE request_id = 99704').get().voided_at, null);
+    assert.equal(calls.filter((url) => url.includes('filter=all')).length, 2);
+    assert.ok(calls.includes('/api/v1/request/99704'));
+    assert.equal(db.prepare('SELECT voided_at FROM decisions_log WHERE request_id = 99705').get().voided_at, null);
   } finally {
     global.fetch = originalFetch;
-    db.prepare('DELETE FROM decisions_log WHERE request_id BETWEEN 99701 AND 99703').run();
+    db.prepare('DELETE FROM decisions_log WHERE request_id BETWEEN 99701 AND 99705').run();
     db.prepare("DELETE FROM settings WHERE key IN ('seerr_url', 'seerr_api_key')").run();
   }
 });

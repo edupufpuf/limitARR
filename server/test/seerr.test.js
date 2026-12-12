@@ -9,6 +9,33 @@ import { db } from '../src/db.js';
 
 updateSettings({ seerr_url: 'http://seerr.test', seerr_api_key: 'k' });
 
+test('Seerr: una pelicula o temporada borrada no esta disponible', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/v1/movie/99706') {
+      return Response.json({ mediaInfo: { status: 6, status4k: 5 } });
+    }
+    if (url.pathname === '/api/v1/tv/99707') {
+      return Response.json({ mediaInfo: { seasons: [
+        { seasonNumber: 1, status: 6, updatedAt: '2026-12-01T10:00:00Z' },
+        { seasonNumber: 2, status: 5, updatedAt: '2026-12-01T10:00:00Z' },
+      ] } });
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  try {
+    assert.equal((await getMovieAvailability([99706])).get(99706).unavailable, true);
+    assert.equal((await getMovieAvailability([99706], true)).get(99706).unavailable, false);
+    const show = await getShowDetails(99707);
+    assert.equal(show.seasonStatuses[1], 6);
+    assert.equal(show.seasonAvailableSince[1], undefined);
+    assert.equal(show.seasonAvailableSince[2], Date.parse('2026-12-01T10:00:00Z'));
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
 test('Radarr waitlist: pausa, detecta release aceptable y activa busqueda', async () => {
   updateSettings({ radarr_url: 'http://radarr.test', radarr_api_key: 'rk' });
   const writes = [];
