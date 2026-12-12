@@ -24,6 +24,7 @@ import {
   declineRequest,
   getRequest,
   getMediaDetails,
+  getMovieAvailability,
   getSonarrSeriesId,
 } from '../services/seerr.js';
 import { getSettings, getSettingsForDisplay, updateSettings } from '../settings.js';
@@ -1086,7 +1087,7 @@ async function buildQuotaByUser() {
   // Solicitudes que se borraron o cancelaron antes de verse. Se enseñan en la
   // misma ficha del usuario que pendientes y vistas, no solo en Registro.
   const deletedUnwatchedRows = db.prepare(`
-    SELECT user_id, media_title, media_type, tmdb_id, season_number, poster_url, created_at
+    SELECT id, library_id, user_id, media_title, media_type, tmdb_id, season_number, poster_url, created_at
     FROM decisions_log
     WHERE decision = 'deleted_unwatched'
       AND created_at >= datetime('now', '-30 days')
@@ -1094,7 +1095,9 @@ async function buildQuotaByUser() {
     ORDER BY created_at DESC
   `).all();
   const deletedUnwatchedByUser = new Map();
+  const stillPresent = await presentDecisionIds(deletedUnwatchedRows);
   for (const row of deletedUnwatchedRows) {
+    if (stillPresent.has(row.id)) continue;
     if (!deletedUnwatchedByUser.has(row.user_id)) deletedUnwatchedByUser.set(row.user_id, []);
     deletedUnwatchedByUser.get(row.user_id).push(row);
   }
@@ -1265,8 +1268,39 @@ function showTitleFromHistory(item) {
 
 function libraryMediaMatchesHistory(media, item) {
   const tmdbGuid = item.tmdbId != null ? `tmdb://${item.tmdbId}` : null;
-  return Boolean(tmdbGuid && media.guids?.includes(tmdbGuid))
-    || normalize(media.title) === normalize(showTitleFromHistory(item));
+  if (tmdbGuid && media.guids?.some((guid) => guid.startsWith('tmdb://'))) {
+    return media.guids.includes(tmdbGuid);
+  }
+  return Boolean(item.title) && normalize(media.title) === normalize(showTitleFromHistory(item));
+}
+
+async function presentDecisionIds(rows) {
+  const history = rows.map((row) => ({
+    id: row.id,
+    libraryId: row.library_id,
+    mediaType: row.media_type,
+    tmdbId: row.tmdb_id,
+    seasonNumber: row.season_number,
+    title: row.media_title,
+  }));
+  const present = await keepRequestedContentStillInPlex(history);
+  const presentIds = new Set(present.map((item) => item.id));
+  const remaining = history.filter((item) =>
+    item.mediaType === 'movie' && item.tmdbId != null && !presentIds.has(item.id)
+  );
+  if (!remaining.length) return presentIds;
+
+  const libraries = db.prepare('SELECT id, kind FROM libraries').all();
+  const kindById = new Map(libraries.map((library) => [library.id, library.kind]));
+  for (const kind of ['standard', '4k']) {
+    const movies = remaining.filter((item) => kindById.get(item.libraryId) === kind);
+    const availability = await getMovieAvailability(movies.map((item) => item.tmdbId), kind === '4k');
+    for (const item of movies) {
+      const status = availability.get(item.tmdbId)?.status;
+      if (status === 4 || status === 5) presentIds.add(item.id);
+    }
+  }
+  return presentIds;
 }
 
 async function keepRequestedContentStillInPlex(history) {
@@ -1882,7 +1916,7 @@ router.get('/stats', (req, res) => {
 // 'salvado' es una pseudo-decisión: no vive en decisions_log (no tiene
 // request_id de Seerr ni afecta al cupo), sale de la tabla salvados y se
 // mezcla aquí para que el registro las enseñe juntas ordenadas por fecha.
-router.get('/decisions', (req, res) => {
+router.get('/decisions', ah(async (req, res) => {
   const { decision, q } = req.query;
   const limit = Math.min(Number(req.query.limit) || 50, 200);
   const offset = Math.max(Number(req.query.offset) || 0, 0);
@@ -1899,6 +1933,17 @@ router.get('/decisions', (req, res) => {
   if (q) {
     decisionsWhere.push('(username LIKE ? OR media_title LIKE ?)');
     decisionsParams.push(`%${q}%`, `%${q}%`);
+  }
+  if (!decision || decision === 'deleted_unwatched') {
+    const candidates = db.prepare(`
+      SELECT id, library_id, media_title, media_type, tmdb_id, season_number
+      FROM decisions_log WHERE decision = 'deleted_unwatched'
+    `).all();
+    const present = await presentDecisionIds(candidates);
+    if (present.size) {
+      decisionsWhere.push('id NOT IN (SELECT value FROM json_each(?))');
+      decisionsParams.push(JSON.stringify([...present]));
+    }
   }
   const decisionsWhereSql = decisionsWhere.length ? `WHERE ${decisionsWhere.join(' AND ')}` : '';
 
@@ -1942,7 +1987,7 @@ router.get('/decisions', (req, res) => {
     .prepare(`SELECT * FROM (${unionSql}) ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
     .all(...unionParams, limit, offset);
   res.json({ rows, total });
-});
+}));
 
 // --- Telegram notifications ---
 
